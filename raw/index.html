@@ -28,13 +28,22 @@
 <small id="info"></small>
 
 <script type="module">
-const SIZE = 2048, WARMUP = 10, ROUNDS = 4
+const WARMUP = 10, ROUNDS = 4
 
 const $ = id => document.getElementById(id)
+// ?sz=N overrides the texture and canvas size, ?n=N the initial texture count
+const params = new URLSearchParams(location.search)
+function intParam(name, def, min, max){
+	const v = parseInt(params.get(name))
+	return isNaN(v) ? def : Math.min(Math.max(v, min), max)
+}
+$('count').value = intParam('n', 12, 1, 64)
 const canvas = $('canvas')
-canvas.width = canvas.height = SIZE
 // No depth, stencil or MSAA. The canvas is auto-cleared by the browser in every test, so only the textures' treatment differs
 const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: false, antialias: false, depth: false, stencil: false })
+// At least 2, some tests also use SIZE - 1
+const SIZE = intParam('sz', 2048, 2, gl.getParameter(gl.MAX_TEXTURE_SIZE))
+canvas.width = canvas.height = SIZE
 // Blending is off by default and stays off, it would read the old contents, even after invalidating
 gl.clearColor(0, 0, 0, 0)
 
@@ -114,7 +123,7 @@ function initialize(){
 
 // Start drawing to targets[i], or to the canvas if i is omitted
 function target(i = -1){
-	const size = i < 0 ? SIZE : textures[i].size
+	const size = i < 0 ? gl.drawingBufferWidth : textures[i].size
 	gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, i < 0 ? null : targets[i])
 	gl.viewport(0, 0, size, size)
 }

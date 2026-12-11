@@ -41,11 +41,20 @@ if(!/\/([^\/]*\.[^\/]*)?$/.test(location.pathname)) history.replaceState(null, '
 
 <script src="gamma/gamma.min.js"></script>
 <script type="module">
-const SIZE = 2048, WARMUP = 10, ROUNDS = 4
+const WARMUP = 10, ROUNDS = 4
 
 const $ = id => document.getElementById(id)
+// ?sz=N overrides the texture and canvas size, ?n=N the initial texture count
+const params = new URLSearchParams(location.search)
+function intParam(name, def, min, max){
+	const v = parseInt(params.get(name))
+	return isNaN(v) ? def : Math.min(Math.max(v, min), max)
+}
+$('count').value = intParam('n', 12, 1, 64)
 // No stencil or MSAA. The canvas is auto-cleared by the browser in every test, so only the textures' treatment differs
 Gamma($('canvas'), globalThis, Gamma.ALPHA_CHANNEL | Gamma.PREMULTIPLIED_ALPHA | Gamma.AUTO_CLEAR_BUFFER)
+// At least 2, some tests also use SIZE - 1
+const SIZE = intParam('sz', 2048, 2, gl.getParameter(gl.MAX_TEXTURE_SIZE))
 setSize(SIZE, SIZE)
 
 const gradient = Shader(`void main(){ color = vec4(pos, param0, 1.); }`, { params: FLOAT })
@@ -114,7 +123,7 @@ const tests = [
 ]
 
 // With ?glpatch, the GL calls of each test's 2nd frame are logged and shown in tabs below the results
-const glpatch = new URLSearchParams(location.search).has('glpatch')
+const glpatch = params.has('glpatch')
 let logs = [], tab = 0
 function showLog(i = tab){
 	tab = i
