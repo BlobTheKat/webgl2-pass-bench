@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Render pass dependency test</title>
+<script>
+// Some servers don't add the trailing slash to folder URLs, and without it relative paths resolve from the parent folder
+if(!/\/([^\/]*\.[^\/]*)?$/.test(location.pathname)) history.replaceState(null, '', location.pathname + '/' + location.search + location.hash)
+</script>
 <style>
 	body{ margin: 16px auto; padding: 0 16px; max-width: 1000px; font: 15px/1.4 system-ui, sans-serif; color: #ddd; background: #111 }
 	canvas{ display: block; margin: 0 auto 16px; max-width: 100%; max-height: 65vh; background: #000 }
@@ -35,7 +39,7 @@
 <small id="info"></small><br>
 <small>Made with <a href="https://github.com/BlobTheKat/gamma">Gamma</a></small>
 
-<script src="gamma/gamma.min.js"></script>
+<script src="gamma-pinned/gamma.min.js"></script>
 <script type="module">
 const SIZE = 2048, WARMUP = 10, ROUNDS = 4
 
@@ -156,8 +160,8 @@ let startLog, stopLog
 if(glpatch){
 	await new Promise((done, fail) => {
 		const s = document.createElement('script')
-		s.src = 'gamma/glpatch.js'; s.onload = done
-		s.onerror = () => fail(new Error($('status').textContent = 'Failed to load gamma/glpatch.js'))
+		s.src = 'gamma-pinned/glpatch.js'; s.onload = done
+		s.onerror = () => fail(new Error($('status').textContent = 'Failed to load gamma-pinned/glpatch.js'))
 		document.head.append(s)
 	})
 	tests.forEach(([name], i) => {

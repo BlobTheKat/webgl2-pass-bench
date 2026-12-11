@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Render pass dependency test (latest Gamma)</title>
+<script>
+// Some servers don't add the trailing slash to folder URLs, and without it relative paths resolve from the parent folder
+if(!/\/([^\/]*\.[^\/]*)?$/.test(location.pathname)) history.replaceState(null, '', location.pathname + '/' + location.search + location.hash)
+</script>
+<style>
+	body{ margin: 16px auto; padding: 0 16px; max-width: 1000px; font: 15px/1.4 system-ui, sans-serif; color: #ddd; background: #111 }
+	canvas{ display: block; margin: 0 auto 16px; max-width: 100%; max-height: 65vh; background: #000 }
+	table{ width: 100%; border-collapse: collapse; margin: 12px 0; font-variant-numeric: tabular-nums }
+	th, td{ padding: 6px 8px; border-bottom: 1px solid #333; text-align: right }
+	th:first-child, td:first-child{ text-align: left }
+	input{ width: 4em } a{ color: #8bf } small{ color: #999 }
+	#log{ margin: 12px 0 } #log pre{ margin: 0; padding: 8px; max-height: 60vh; overflow: auto; border: 1px solid #333; font-size: 12px }
+	#tabs button{ padding: 6px 12px; border: 1px solid #333; border-bottom: 0; color: #999; background: none; font: inherit; cursor: pointer }
+	#tabs button[aria-selected=true]{ color: #fff; background: #333 }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<form id="form">
+	<label>N textures <input id="count" type="number" min="1" max="64" value="12"></label>
+	<label>Frames per round <input id="frames" type="number" min="10" max="5000" value="50"></label>
+	<button id="run">Run</button>
+	<span id="status"></span>
+</form>
+<table>
+	<thead><tr><th>Test</th><th>Frame avg</th><th>Round min-max</th><th>Frame p95</th><th>FPS</th><th>CPU time</th></tr></thead>
+	<tbody id="results"></tbody>
+</table>
+<div id="log" hidden>
+	<div id="tabs" role="tablist"></div>
+	<pre id="calls" role="tabpanel"></pre>
+</div>
+<small id="info"></small><br>
+<small>Made with <a href="https://github.com/BlobTheKat/gamma">Gamma</a></small>
+
+<script src="gamma/gamma.min.js"></script>
+<script type="module">
+const SIZE = 2048, WARMUP = 10, ROUNDS = 4
+
+const $ = id => document.getElementById(id)
+// No stencil or MSAA. The canvas is auto-cleared by the browser in every test, so only the textures' treatment differs
+Gamma($('canvas'), globalThis, Gamma.ALPHA_CHANNEL | Gamma.PREMULTIPLIED_ALPHA | Gamma.AUTO_CLEAR_BUFFER)
+setSize(SIZE, SIZE)
+
+const gradient = Shader(`void main(){ color = vec4(pos, param0, 1.); }`, { params: FLOAT })
+
+let textures = [], targets = []
+function allocate(n){
+	for(const d of targets) d.delete()
+	for(const tex of textures) tex.delete()
+	textures = []; targets = []
+	for(let i = 0; i < n; i++){
+		const tex = Texture(SIZE, SIZE), d = Drawable()
+		d.setTarget(0, tex)
+		d.blend = Blend.REPLACE // Blending would read the old contents
+		textures.push(tex); targets.push(d)
+	}
+}
+
+// Texture sizes are immutable, so resizing means recreating them
+function resize(size){
+	for(let i = 0; i < targets.length; i++){
+		textures[i].delete()
+		targets[i].setTarget(0, textures[i] = Texture(size, size))
+	}
+}
+
+function fill(d, phase = 0){
+	d.shader = gradient
+	d.draw(Math.sin(t + phase)*.5 + .5)
+}
+function copy(d, tex){
+	d.shader = null // Default shader, draws a texture
+	d.draw(tex)
+}
+// gradient -> 1 -> 2 -> ... -> N
+// prepare is called on each texture's Drawable before drawing to it
+function chain(prepare){
+	for(let i = 0; i < targets.length; i++){
+		prepare?.(targets[i])
+		if(i) copy(targets[i], textures[i-1])
+		else fill(targets[i])
+	}
+}
+function present(){
+	ctx.blend = Blend.REPLACE
+	copy(ctx, textures.at(-1))
+}
+
+const tests = [
+	['1. Chain, no clear', () => timed(() => { chain(); present() })],
+	['2. Chain, cleared', () => timed(() => { chain(d => d.clear()); present() })],
+	['3. Independent, cleared, then all to canvas', () => timed(() => {
+		const n = targets.length
+		for(let i = 0; i < n; i++){
+			targets[i].clear()
+			fill(targets[i], i)
+		}
+		// One 1:1 strip of each texture, so that the canvas pass covers as many pixels as in the other tests
+		ctx.blend = Blend.REPLACE
+		for(let i = 0; i < n; i++) ctx.drawRect(i/n, 0, 1/n, 1, textures[i].sub(i/n, 0, 1/n, 1))
+	})],
+	['4. Chain, cleared, resized every frame', () => timed(() => {
+		resize(textures[0].width == SIZE ? SIZE - 1 : SIZE)
+		chain(d => d.clear())
+		present()
+	})]
+]
+
+// With ?glpatch, the GL calls of each test's 2nd frame are logged and shown in tabs below the results
+const glpatch = new URLSearchParams(location.search).has('glpatch')
+let logs = [], tab = 0
+function showLog(i = tab){
+	tab = i
+	;[...$('tabs').children].forEach((b, j) => b.setAttribute('aria-selected', j == i))
+	$('calls').textContent = logs[i] ?? 'Not logged yet'
+}
+let startLog, stopLog
+if(glpatch){
+	await new Promise((done, fail) => {
+		const s = document.createElement('script')
+		s.src = 'gamma/glpatch.js'; s.onload = done
+		s.onerror = () => fail(new Error($('status').textContent = 'Failed to load gamma/glpatch.js'))
+		document.head.append(s)
+	})
+	tests.forEach(([name], i) => {
+		const b = document.createElement('button')
+		b.setAttribute('role', 'tab'); b.textContent = 'Test ' + (i+1); b.title = name
+		b.onclick = () => showLog(i)
+		$('tabs').append(b)
+	})
+	$('log').hidden = false
+
+	const proto = WebGL2RenderingContext.prototype, original = Object.getOwnPropertyDescriptors(proto)
+	const enums = new Map(), ids = new WeakMap(), counts = {}
+	for(const k in original) if(typeof original[k].value == 'number') enums.set(original[k].value, k)
+	// Values must be formatted right away, Gamma reuses its buffers
+	const format = v => {
+		if(Array.isArray(v)) return `[${v.map(format).join(', ')}]`
+		if(ArrayBuffer.isView(v)) return `${v.constructor.name}(${v.length})`
+		if(typeof v == 'number') return v >= 512 && enums.get(v) || String(v) // Smaller enums look like ordinary numbers
+		if(typeof v != 'object' || !v) return String(v)
+		const type = v.constructor.name
+		if(!ids.has(v)) ids.set(v, counts[type] = (counts[type] ?? 0) + 1)
+		return `${type}#${ids.get(v)}`
+	}
+	const bits = v => ['COLOR', 'DEPTH', 'STENCIL'].map(b => b + '_BUFFER_BIT').filter(b => v & proto[b]).join(' | ')
+	let lines
+	startLog = () => {
+		lines = []
+		patchGl(WebGL2RenderingContext, (fn, args, ret) => {
+			lines.push(`${fn}(${fn == 'clear' ? bits(args[0]) : args.map(format).join(', ')})` + (ret === undefined ? '' : ' == ' + format(ret)))
+		}, (fn, err) => lines.push(`^ ${fn}(): ${err}`))
+	}
+	// glpatch calls getError() after every call, which is very slow, so it must not stay on while measuring
+	stopLog = () => {
+		Object.defineProperties(proto, original)
+		return lines.join('\n')
+	}
+}
+
+let measuring = false, cpu = 0
+function timed(fn){
+	const start = performance.now()
+	fn()
+	flush() // Gamma batches draws, submit the last one now so that it's included in the CPU time
+	if(measuring) cpu += performance.now() - start
+}
+
+// Runs fn for a number of frames and returns the frame intervals
+// onLog, if given, receives the GL calls of the 2nd frame, which is one of the warmup frames and so isn't measured
+function runFrames(fn, frames, onLog){
+	const times = []
+	let frame = 0, last = 0
+	return new Promise(done => loop(() => {
+		const now = performance.now()
+		if(frame > WARMUP) times.push(now - last)
+		last = now
+		measuring = frame >= WARMUP && frame < WARMUP + frames
+		fn() // Also on the last frame, Gamma clears the canvas if nothing is drawn
+		// Start at the end of the 1st frame, to include what Gamma does at the start of the 2nd before calling this
+		if(onLog && frame == 0) startLog()
+		if(onLog && frame == 1) onLog(stopLog())
+		if(frame++ == WARMUP + frames){
+			cancelAnimationFrame(rafId)
+			done(times)
+		}
+	}))
+}
+
+// GPU timer queries are deliberately not used: on tile-based GPUs they count overlapping passes more than once
+const ms = v => v.toFixed(2) + ' ms'
+const sorted = a => a.toSorted((x, y) => x - y)
+const average = a => a.reduce((x, y) => x + y, 0) / a.length
+
+async function run(){
+	const n = $('count').valueAsNumber, frames = $('frames').valueAsNumber
+	$('run').disabled = true
+	$('results').replaceChildren()
+	logs = []
+	if(glpatch) showLog()
+	const results = globalThis.results = tests.map(([name]) => ({ name, n, times: [], rounds: [], cpu: 0 }))
+	$('status').textContent = 'Measuring refresh rate...'
+	allocate(n)
+	const refresh = sorted(await runFrames(() => {}, 30))[15]
+	const gpu = gl.getExtension('WEBGL_debug_renderer_info')
+	$('info').textContent = `${gl.getParameter(gpu ? gpu.UNMASKED_RENDERER_WEBGL : gl.RENDERER)}. `
+		+ `Canvas ${ctx.width}x${ctx.height}. Display refresh ${ms(refresh)}. `
+		+ `* = limited by the display refresh, increase N to compare.`
+	// Discarded run, the first frames are slow while textures are being allocated
+	$('status').textContent = 'Warming up...'
+	await runFrames(tests[0][1], 30)
+	for(let round = 0; round < ROUNDS; round++) for(let i = 0; i < tests.length; i++){
+		// Start each round from a different test, so that thermal throttling and such affect all tests evenly
+		const id = (i + round) % tests.length, r = results[id]
+		$('status').textContent = `Round ${round+1}/${ROUNDS}, test ${id+1}`
+		if(textures[0].width != SIZE) resize(SIZE) // Test 4 may have left them 1px smaller
+		cpu = 0
+		await wait() // Let the GPU finish the previous test
+		const times = await runFrames(tests[id][1], frames, glpatch && round == 0 && (log => {
+			logs[id] = `${r.name}, frame 2\n\n${log}`
+			showLog()
+		}))
+		r.times.push(...times)
+		r.rounds.push(average(times))
+		r.cpu += cpu / frames / ROUNDS
+	}
+	for(const r of results){
+		r.frame = average(r.times)
+		r.p95 = sorted(r.times)[Math.floor(r.times.length*.95)]
+		const row = $('results').insertRow(), capped = r.frame < refresh*1.1 ? ' *' : ''
+		for(const v of [r.name, ms(r.frame) + capped, `${Math.min(...r.rounds).toFixed(1)}-${Math.max(...r.rounds).toFixed(1)} ms`, ms(r.p95), (1000/r.frame).toFixed(1), ms(r.cpu)])
+			row.insertCell().textContent = v
+	}
+	$('status').textContent = 'Done'
+	$('run').disabled = false
+}
+
+glLost = () => { $('status').textContent = 'WebGL context lost, probably out of video memory. Reload and try a smaller N' }
+$('form').onsubmit = e => { e.preventDefault(); run() }
+run()
+</script>
+</body>
+</html>
